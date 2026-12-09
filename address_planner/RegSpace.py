@@ -11,12 +11,26 @@ import warnings
 
 class RegSpace(AddressSpace):
 
-    def __init__(self,name,size,description='',path='./',bus_width=APG_BUS_WIDTH,software_interface='apb4'):
+    def __init__(
+        self,
+        name,
+        size,
+        description='',
+        path='./',
+        bus_width=APG_BUS_WIDTH,
+        software_interface='apb4',
+        parity_inject_mode=None,
+        parity_inject_sync=None,
+        parity_inject_port=None,
+    ):
         super().__init__(name=name,size=size,description=description,path=path)
         self.bus_width = bus_width
         self.data_width = APG_BUS_WIDTH
         #self._name_prefix = 'reg'
         self.software_interface = software_interface
+        self.parity_inject_mode = parity_inject_mode
+        self.parity_inject_sync = parity_inject_sync
+        self.parity_inject_port = parity_inject_port
         self.rtl_path = ''
 
     def __str__(self) -> str:
