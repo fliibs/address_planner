@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -118,12 +120,12 @@ class RegbankParityBistTest(unittest.TestCase):
                     self.assertIn("if(control_parity_ena) control_parity_bit <= control_parity_update;", rtl)
                     self.assertNotIn("(~control_parity_update)", rtl)
                     self.assertIn("if(inject_en_0) control_injected_data_cmp_a = (~control_parity_check_bit);", rtl)
-                    self.assertIn("if(inject_en_1) control_injected_data_cmp_b = (~control_parity_bit);", rtl)
+                    self.assertIn("if((parity_err_inject_ff & inject_en_1)) control_injected_data_cmp_b = (~control_parity_bit);", rtl)
                     self.assertIn("assign control_cmp_out_tmp = (control_injected_data_cmp_a ^ control_injected_data_cmp_b);", rtl)
                     self.assertIn("assign control_inject_cmp_out = (&control_cmp_out_tmp);", rtl)
                     self.assertIn("assign control_normal_cmp_out = (|control_cmp_out_tmp);", rtl)
                     self.assertIn("if(inject_en_0) control_cmp_out_0 <= control_inject_cmp_out;", rtl)
-                    self.assertIn("if(inject_en_1) control_cmp_out_inject <= (control_cmp_out_0 & control_inject_cmp_out);", rtl)
+                    self.assertIn("if((parity_err_inject_ff & inject_en_1)) control_cmp_out_inject <= (control_cmp_out_0 & control_inject_cmp_out);", rtl)
                     self.assertIn("else if((~parity_err_inject_ff)) control_cmp_out_inject <= 1'b0;", rtl)
                     self.assertIn("if(parity_err_inject_ff) control_parity_check_err = control_cmp_out_inject;", rtl)
 
@@ -237,6 +239,55 @@ class RegbankParityBistTest(unittest.TestCase):
 
             comp.run_lint()
             elaborate_with_pyslang(GENERIC_SYNC_STUB, rtl)
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "requires Icarus Verilog")
+    def test_held_level_staggered_resets(self):
+        with self._clean_env():
+            bank = RegSpace("dual", 4096, software_interface="apb4")
+            for offset, name in enumerate(("a", "b")):
+                reg = Register(f"dom_{name}", parity=True, rst_domain=f"rst_{name}_n")
+                reg.add(Field("value", 32, sw_access=ReadWrite, hw_access=ReadOnly), 0)
+                bank.add(reg, 4 * offset)
+            unit = rtl_module.RegSpaceRTL(bank).u
+            Path("bank.v").write_text("\n".join(unit.verilog_def) + "\n", encoding="utf-8")
+            bench = """
+module tb;
+    reg clk = 0, ra = 0, rb = 0, inject = 0;
+    wire result;
+    always #5 clk = ~clk;
+    DUT dut(.clk(clk), .rst_a_n(ra), .rst_b_n(rb), .parity_err_inject(inject),
+        .paddr(32'd0), .psel(1'b0), .penable(1'b0), .pwrite(1'b0), .pwdata(32'd0),
+        .pstrb(4'hf), .parity_hw_check_err(result));
+    task tick(input expected);
+        begin
+            @(negedge clk);
+            if (result !== expected) $fatal(1, "time %t result %b expected %b", $time, result, expected);
+        end
+    endtask
+    initial begin
+        repeat (3) tick(0);
+        ra = 1; inject = 1;
+        repeat (4) tick(0); // A has passed, B is still in reset
+        rb = 1;
+        force dut.dom_b_parity_bit = 4'h1;
+        tick(1); // a real mismatch in B must still be reported
+        release dut.dom_b_parity_bit;
+        rb = 0; tick(0);
+        rb = 1;
+        repeat (3) tick(0);
+        repeat (4) tick(1);
+        inject = 0; tick(1); repeat (3) tick(0);
+        inject = 1; repeat (3) tick(0); repeat (3) tick(1);
+        rb = 0; repeat (2) tick(0);
+        rb = 1; repeat (3) tick(0); tick(1);
+        inject = 0; tick(1); repeat (2) tick(0);
+        $finish;
+    end
+endmodule
+"""
+            Path("tb.sv").write_text(bench.replace("DUT dut", unit.module_name + " dut"), encoding="utf-8")
+            subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", "sim", "bank.v", "tb.sv"], check=True)
+            subprocess.run(["vvp", "sim"], check=True, timeout=10)
 
     def test_parameterized_external_cdc_sync_cell_generation_filelist_and_env(self):
         cell_dict = {
