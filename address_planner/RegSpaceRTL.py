@@ -169,6 +169,7 @@ class Regbank(Component):
         rack_read_mux        = EmptyWhen()
         wreq_rdy_mux         = EmptyWhen()
         parity_err_list      = []
+        normal_errors        = []
         parity_rst_domains   = []
         for _sp in self._cfg.sub_space_list:
             if _sp.parity and _sp.reg_type not in [Intr, IntrMask]:
@@ -488,7 +489,9 @@ class Regbank(Component):
                         inject_en_0 += BitAnd(inject_src, Inverse(inject_en_d))
                         inject_en_1 = self.set(f"inject_en_1{rst_suffix}", Reg(UInt(1), self.clk, rst))
                         inject_en_1 += inject_en_0
-                        parity_inject_ctx[rst_domain] = (inject_src, inject_en_0, inject_en_1)
+                        # Never invert a normal comparison or latch a pass after level release.
+                        phase_1 = BitAnd(inject_src, inject_en_1)
+                        parity_inject_ctx[rst_domain] = (inject_src, inject_en_0, phase_1)
                     else:
                         parity_inject_ctx[rst_domain] = (inject_src, None, None)
 
@@ -549,6 +552,7 @@ class Regbank(Component):
                     normal_cmp_out = self.set(f"{sub_space.module_name}_normal_cmp_out", Wire(UInt(1)))
                     inject_cmp_out += SelfAnd(cmp_out_tmp)
                     normal_cmp_out += SelfOr(cmp_out_tmp)
+                    normal_errors.append(BitAnd(Inverse(inject_src), normal_cmp_out))
 
                     cmp_out_0 = self.set(f"{sub_space.module_name}_cmp_out_0", Reg(UInt(1), self.clk, rst))
                     cmp_out_inject = self.set(f"{sub_space.module_name}_cmp_out_inject", Reg(UInt(1), self.clk, rst))
@@ -570,7 +574,10 @@ class Regbank(Component):
             else:
                 inject_srcs = [ctx[0] for ctx in parity_inject_ctx.values()]
                 top_inject_src = inject_srcs[0] if len(inject_srcs) == 1 else BitAnd(*inject_srcs)
-                parity_hw_check_err += when(top_inject_src).then(BitAnd(*parity_err_list)).otherwise(BitOr(*parity_err_list))
+                # Independent resets may stagger entry and exit. A passing domain
+                # must never raise an alarm while another domain is in normal mode.
+                alarms = parity_err_list if len(inject_srcs) == 1 else normal_errors
+                parity_hw_check_err += when(top_inject_src).then(BitAnd(*parity_err_list)).otherwise(BitOr(*alarms))
 
 
         ##########################################################################################################
